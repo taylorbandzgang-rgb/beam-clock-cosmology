@@ -1,0 +1,207 @@
+diff --git a/include/perturbations.h b/include/perturbations.h
+index ae86f9f..0493b2e 100644
+--- a/include/perturbations.h
++++ b/include/perturbations.h
+@@ -698,6 +698,9 @@ struct perturbations_workspace
+   double rho_plus_p_theta_fld; /**< velocity divergence of fluid, not so trivial in PPF scheme */
+   double S_fld;                /**< S quantity sourcing Gamma_prime evolution in PPF scheme (equivalent to eq. 15 in 0808.3125) */
+   double Gamma_prime_fld;      /**< Gamma_prime in PPF scheme (equivalent to eq. 14 in 0808.3125) */
++  int beam_qs_on;              /**< BEAM_QS stage5: clock QS slaving active at last stress-energy call */
++  double beam_qs_delta;        /**< BEAM_QS slaved clock delta */
++  double beam_qs_theta;        /**< BEAM_QS slaved clock theta */
+ 
+   FILE * perturbations_output_file; /**< filepointer to output file*/
+   int index_ikout;            /**< index for output k value (when k_output_values is set) */
+diff --git a/source/background.c b/source/background.c
+index d4e99d1..68001b8 100644
+--- a/source/background.c
++++ b/source/background.c
+@@ -698,6 +698,21 @@ int background_w_fld(
+   double d2Omega_ede_over_da2 = 0.;
+   double a_eq, Omega_r, Omega_m;
+ 
++  /* BEAM_CLOCK exact clock DE: a^3(y-1)sqrt(y)=Q, delta0=1e-5 */
++  if (getenv("BEAM_CLOCK")) {
++    double Q=1e-5*sqrt(1.00001), y0=1.00001;
++    double aa[3]={a*0.999999,a,a*1.000001}; double ww[3]; double y=1;
++    for(int i=0;i<3;i++){
++      double C=Q/pow(aa[i],3); double t=log(C);
++      for(int it=0;it<80;it++){ double de=exp(t);
++        double f=t+0.5*log1p(de)-log(C); double df=1.+0.5*de/(1.+de); t-=f/df; }
++      y=1.+exp(t); if(0) y=exp(t);
++ww[i]=(0.5*y-1.)/(1.5*y-1.); if(i==1){*w_fld=ww[i];
++        *integral_fld=log((1.5*y*y-y)/(1.5*y0*y0-y0));} }
++    *dw_over_da_fld=(ww[2]-ww[0])/(aa[2]-aa[0]);
++    return _SUCCESS_;
++  }
++
+   /** - first, define the function w(a) */
+   switch (pba->fluid_equation_of_state) {
+   case CLP:
+diff --git a/source/perturbations.c b/source/perturbations.c
+index 53a0d43..7612309 100644
+--- a/source/perturbations.c
++++ b/source/perturbations.c
+@@ -43,9 +43,41 @@
+  * -# perturbations_free() at the end, when no more calls to perturbations_sources_at_tau() are needed
+  */
+ 
++
+ #include "perturbations.h"
+ #include "parallel.h"
+ 
++/* BEAM_QS stage5 (exact+QS hybrid; see class-stage5-cl.md).
++   Clock sound speed cs2=(y-1)/(3y-1), y=(w-1)/(1.5w-0.5), as in the
++   BEAM_CLOCK fluid patch. Fast clock frequency (stage4):
++   omega^2 ~= cs2 k^2 + lam k^4 cs2/[3 a^2 rho_fld_CLASS (1+w)].
++   QS active iff k/Hc > BEAM_QS_KH (default 10) AND omega/Hc >
++   BEAM_QS_OH (default 50). Thresholds scaled by 0.8 for a>0.5 so a
++   mode that switched cannot switch back when Hc=aH rises again in the
++   DE era (Hc grows only ~12% from its minimum to today); marginal
++   late-time entries then switch at the slightly lower threshold. */
++static double beam_clock_cs2(double w) {
++  double y = (w-1.)/(1.5*w-0.5);
++  return (y-1.)/(3.*y-1.);
++}
++static int beam_qs_active(double k, double Hc, double a, double rho_fld,
++                          double w, double lam) {
++  double kh = getenv("BEAM_QS_KH") ? atof(getenv("BEAM_QS_KH")) : 10.;
++  double oh = getenv("BEAM_QS_OH") ? atof(getenv("BEAM_QS_OH")) : 50.;
++  double ok = getenv("BEAM_QS_OK") ? atof(getenv("BEAM_QS_OK")) : 30.;
++  double cs2 = beam_clock_cs2(w);
++  double omega2 = cs2*k*k*(1. + lam*k*k/(3.*a*a*rho_fld*(1.+w)));
++  if (a > 0.5) { kh *= 0.8; oh *= 0.8; }
++  /* omega/k criterion: in the radiation era the dropped fast clock
++     oscillation still carries an O(lam*theta_osc/omega) metric piece;
++     switching at omega/k~5 gave ~0.2-0.9% threshold jitter in P(k) at
++     k=0.5-1 h/Mpc (stage5 tests). omega/k peaks at z~100 and falls in
++     the DE era, so for a>0.01 (z<99, matter/DE era, oscillation piece
++     decayed, and low-k modes validated directly against exact) the
++     omega/k condition is dropped -- this also keeps the switch sticky. */
++  return (k > kh*Hc) && (omega2 > oh*oh*Hc*Hc) && ((omega2 > ok*ok*k*k) || (a > 0.01));
++}
++
+ 
+ /**
+  * Source function \f$ S^{X} (k, \tau) \f$ at a given conformal time tau.
+@@ -6571,6 +6603,17 @@ int perturbations_initial_conditions(struct precision * ppr,
+ 
+         ppw->pv->y[ppw->pv->index_pt_delta_fld] -= 3*(1.+w_fld)*a_prime_over_a*alpha;
+         ppw->pv->y[ppw->pv->index_pt_theta_fld] += k*k*alpha;
++        /* BEAM_LAMBDA stage4 IC: GR adiabatic series violates exact 00
++           constraint by V=-1.5 lam k2 phi (if GR constraint held). Restore
++           it by an O(lam (k tau)^2) clock-velocity shift, keeping phi and
++           all densities at adiabatic values (NOT phi->mu phi, which would
++           excite a non-adiabatic metric offset). */
++        if (getenv("BEAM_LAMBDA") && !getenv("BEAM_LAMBDA_NOIC")) {
++          double blam = atof(getenv("BEAM_LAMBDA")); double bmu = 1.+1.5*blam;
++          double dC = 1.5*a*a/(k*k)*(1.+w_fld)*ppw->pvecback[pba->index_bg_rho_fld] + blam/(2.*bmu);
++          double denom = 3.*bmu*a_prime_over_a*dC - 1.5*blam*a_prime_over_a;
++          ppw->pv->y[ppw->pv->index_pt_theta_fld] += 1.5*blam*k*k*ppw->pv->y[ppw->pv->index_pt_phi]/denom;
++        }
+       }
+ 
+       /* scalar field: check */
+@@ -7629,6 +7672,17 @@ int perturbations_einstein(
+       /* equation for phi' */
+       ppw->pvecmetric[ppw->index_mt_phi_prime] = -a_prime_over_a * ppw->pvecmetric[ppw->index_mt_psi] + 1.5 * (a2/k2) * ppw->rho_plus_p_theta;
+ 
++      /* BEAM_LAMBDA stage4 (Newtonian, flat, P(X) clock=fld): mu=1+3lam/2,
++         CLASS densities use M_eff^2=mu*M0^2. Exact: psi=phi-mu*4.5 a2/k2 shear;
++         phi'=-Hc psi+1.5 a2/k2 RPT+lam*theta_fld/(2mu). See class-stage4.md */
++      if (getenv("BEAM_LAMBDA") && pba->has_fld == _TRUE_) {
++        if (pba->use_ppf == _TRUE_) { fprintf(stderr,"BEAM_LAMBDA requires use_ppf=no\n"); exit(1); }
++        double blam = atof(getenv("BEAM_LAMBDA")); double bmu = 1.+1.5*blam;
++        ppw->pvecmetric[ppw->index_mt_psi] = y[ppw->pv->index_pt_phi] - bmu*4.5*(a2/k2)*ppw->rho_plus_p_shear;
++        ppw->pvecmetric[ppw->index_mt_phi_prime] = -a_prime_over_a*ppw->pvecmetric[ppw->index_mt_psi]
++          + 1.5*(a2/k2)*ppw->rho_plus_p_theta + blam*(ppw->beam_qs_on ? ppw->beam_qs_theta : y[ppw->pv->index_pt_theta_fld])/(2.*bmu);
++      }
++
+       /* eventually, infer radiation streaming approximation for
+          gamma and ur (this is exactly the right place to do it
+          because the result depends on h_prime) */
+@@ -8223,11 +8277,34 @@ int perturbations_total_stress_energy(
+       w_prime_fld = dw_over_da_fld * a_prime_over_a * a;
+ 
+       if (pba->use_ppf == _FALSE_) {
+-        ppw->delta_rho_fld = ppw->pvecback[pba->index_bg_rho_fld]*y[ppw->pv->index_pt_delta_fld];
+-        ppw->rho_plus_p_theta_fld = (1.+w_fld)*ppw->pvecback[pba->index_bg_rho_fld]*y[ppw->pv->index_pt_theta_fld];
++        /* BEAM_QS stage5: fluid is summed last, so ppw->rho_plus_p_theta
++           and ppw->rho_plus_p_shear here are the non-clock totals.
++           Attractor Sigma=theta_f-3Hc psi-3phi'=0 solved exactly for
++           theta_f using the stage-4 phi' equation (mu=1+3lam/2):
++             theta_f = 4.5 mu (a2/k2) RPT_other
++                       / [1 - 4.5 mu (a2/k2) (1+w) rho_fld]
++           (this is where the mu growth enhancement enters phi').
++           Euler QS: delta_f = -(1+w)/cs2 * psi  [1+O(Hc^2/k^2,k^2/omega^2)].
++           State y[delta_fld,theta_fld] is then unused in the physics;
++           derivs relax it toward these values at 10 Hc. */
++        ppw->beam_qs_on = 0;
++        if (getenv("BEAM_QS") && getenv("BEAM_LAMBDA")) {
++          double blam = atof(getenv("BEAM_LAMBDA")); double bmu = 1.+1.5*blam;
++          double brho = ppw->pvecback[pba->index_bg_rho_fld];
++          if (ppt->gauge != newtonian) { fprintf(stderr,"BEAM_QS requires gauge=newtonian\n"); exit(1); }
++          if (blam != 0. && beam_qs_active(k,a_prime_over_a,a,brho,w_fld,blam)) {
++            double bpsi = y[ppw->pv->index_pt_phi] - bmu*4.5*(a2/k2)*ppw->rho_plus_p_shear;
++            ppw->beam_qs_theta = 4.5*bmu*(a2/k2)*ppw->rho_plus_p_theta
++              / (1. - 4.5*bmu*(a2/k2)*(1.+w_fld)*brho);
++            ppw->beam_qs_delta = -(1.+w_fld)/beam_clock_cs2(w_fld)*bpsi;
++            ppw->beam_qs_on = 1;
++          }
++        }
++        ppw->delta_rho_fld = ppw->pvecback[pba->index_bg_rho_fld]*(ppw->beam_qs_on ? ppw->beam_qs_delta : y[ppw->pv->index_pt_delta_fld]);
++        ppw->rho_plus_p_theta_fld = (1.+w_fld)*ppw->pvecback[pba->index_bg_rho_fld]*(ppw->beam_qs_on ? ppw->beam_qs_theta : y[ppw->pv->index_pt_theta_fld]);
+         ca2_fld = w_fld - w_prime_fld / 3. / (1.+w_fld) / a_prime_over_a;
+         /** We must gauge transform the pressure perturbation from the fluid rest-frame to the gauge we are working in */
+-        ppw->delta_p_fld = pba->cs2_fld * ppw->delta_rho_fld + (pba->cs2_fld-ca2_fld)*(3*a_prime_over_a*ppw->rho_plus_p_theta_fld/k/k);
++        ppw->delta_p_fld = (getenv("BEAM_CLOCK") ? ((((w_fld-1.)/(1.5*w_fld-0.5))-1.)/(3.*((w_fld-1.)/(1.5*w_fld-0.5))-1.)) : pba->cs2_fld) * ppw->delta_rho_fld + ((getenv("BEAM_CLOCK") ? ((((w_fld-1.)/(1.5*w_fld-0.5))-1.)/(3.*((w_fld-1.)/(1.5*w_fld-0.5))-1.)) : pba->cs2_fld)-ca2_fld)*(3*a_prime_over_a*ppw->rho_plus_p_theta_fld/k/k);
+       }
+       else {
+         s2sq = ppw->s_l[2]*ppw->s_l[2];
+@@ -11161,7 +11238,7 @@ int perturbations_derivs(double tau,
+         w_prime_fld = dw_over_da_fld * a_prime_over_a * a;
+ 
+         ca2 = w_fld - w_prime_fld / 3. / (1.+w_fld) / a_prime_over_a;
+-        cs2 = pba->cs2_fld;
++        cs2 = (getenv("BEAM_CLOCK") ? ((((w_fld-1.)/(1.5*w_fld-0.5))-1.)/(3.*((w_fld-1.)/(1.5*w_fld-0.5))-1.)) : pba->cs2_fld);
+ 
+         /** - ----> fluid density */
+ 
+@@ -11170,12 +11247,37 @@ int perturbations_derivs(double tau,
+           -3.*(cs2-w_fld)*a_prime_over_a*y[pv->index_pt_delta_fld]
+           -9.*(1+w_fld)*(cs2-ca2)*a_prime_over_a*a_prime_over_a*y[pv->index_pt_theta_fld]/k2;
+ 
++        /* BEAM_LAMBDA stage4: lambda modifies clock continuity only
++           (Euler is kinematical identity, unchanged):
++           d(delta')=lam/(3 mu rho_fld_CLASS)*[3 Hdot_cos theta_fld
++                      -k2/a2*(theta_fld-3 Hc psi-3 phi')],
++           Hdot_cos = H_prime/a. Newtonian only. */
++        if (getenv("BEAM_LAMBDA")) {
++          double blam = atof(getenv("BEAM_LAMBDA")); double bmu = 1.+1.5*blam;
++          if (ppt->gauge != newtonian) { fprintf(stderr,"BEAM_LAMBDA requires gauge=newtonian\n"); exit(1); }
++          dy[pv->index_pt_delta_fld] += blam/(3.*bmu*pvecback[pba->index_bg_rho_fld])
++            * (3.*(pvecback[pba->index_bg_H_prime]/a)*y[pv->index_pt_theta_fld]
++               - k2/a2*(y[pv->index_pt_theta_fld] - 3.*a_prime_over_a*pvecmetric[ppw->index_mt_psi]
++                        - 3.*pvecmetric[ppw->index_mt_phi_prime]));
++        }
++
+         /** - ----> fluid velocity */
+ 
+         dy[pv->index_pt_theta_fld] = /* fluid velocity */
+           -(1.-3.*cs2)*a_prime_over_a*y[pv->index_pt_theta_fld]
+           +cs2*k2/(1.+w_fld)*y[pv->index_pt_delta_fld]
+           +metric_euler;
++
++        /* BEAM_QS stage5: clock slaved in perturbations_total_stress_energy
++           (called via perturbations_einstein at the top of derivs, so
++           ppw->beam_qs_* match the current y/tau). Replace the stiff
++           exact derivatives by non-stiff relaxation of the (physically
++           unused) state toward the QS values at 10 Hc, keeping y synced
++           for output / any marginal re-exit. */
++        if (ppw->beam_qs_on) {
++          dy[pv->index_pt_delta_fld] = 10.*a_prime_over_a*(ppw->beam_qs_delta - y[pv->index_pt_delta_fld]);
++          dy[pv->index_pt_theta_fld] = 10.*a_prime_over_a*(ppw->beam_qs_theta - y[pv->index_pt_theta_fld]);
++        }
+       }
+       else {
+         dy[pv->index_pt_Gamma_fld] = ppw->Gamma_prime_fld; /* Gamma variable of PPF formalism */

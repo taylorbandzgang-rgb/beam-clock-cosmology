@@ -1,0 +1,6 @@
+{
+ "divu0": "3*Derivative(a(t), t)*Derivative(phi(t), t)**5/((Derivative(phi(t), t)**2)**(5/2)*a(t))",
+ "divu1": "(k**2*pi(t) - 3*A(t)*a(t)*Derivative(a(t), t)*Derivative(phi(t), t) - 3*a(t)**2*Derivative(phi(t), t)*Derivative(psi(t), t))*cos(k*x)*Derivative(phi(t), t)**6/((Derivative(phi(t), t)**2)**(7/2)*a(t)**2)",
+ "X0": "Derivative(phi(t), t)**2/2",
+ "dX": "(-A(t)*Derivative(phi(t), t) + Derivative(pi(t), t))*cos(k*x)*Derivative(phi(t), t)"
+}

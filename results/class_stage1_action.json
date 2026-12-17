@@ -1,0 +1,4 @@
+{
+ "L1": "9*A*H**2*M2*lambda/2 + A*P0 - A*PX*w**2 - 27*H**2*M2*lambda*psi/2 + 3*H*M2*lambda*sigma - 9*Hdot*M2*lambda*psi + M2*lambda*sdot - 3*P0*psi + PX*pid*w",
+ "L2": "-9*A**2*H**2*M2*lambda/4 - A**2*P0/2 + A**2*PX*w**2 + A**2*PXX*w**4/2 - 27*A*H**2*M2*lambda*psi/2 + 3*A*H*M2*lambda*sigma - 3*A*P0*psi - A*PX*pid*w + 3*A*PX*psi*w**2 - A*PXX*pid*w**3 + 27*H**2*M2*lambda*psi**2/4 - 9*H*M2*lambda*psi*sigma + 9*Hdot*M2*lambda*psi**2/2 + 3*Hdot*M2*k**2*lambda*pi**2/(2*a**2*w**2) - 3*M2*lambda*psi*sdot + M2*lambda*sigma**2/2 + M2*k**2*lambda*pi*sigma/(a**2*w) + 3*P0*psi**2/2 + PX*pid**2/2 - 3*PX*pid*psi*w - PX*k**2*pi**2/(2*a**2) + PXX*pid**2*w**2/2"
+}
