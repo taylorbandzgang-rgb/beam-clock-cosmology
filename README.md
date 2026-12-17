@@ -16,6 +16,8 @@ refit, real Planck/DESI/lensing likelihood, O(λ) ICs, nonlinear.
 Raises S8, does not solve it. No origin claim; CDM separate;
 M coincidence moved, not solved.
 
+**Paper (v1.5, Zenodo):** https://doi.org/10.5281/zenodo.25352745
+
 Paper: `Beam-Clock-Cosmology-final.md` (PDF on Zenodo).
 `audits/` stop-condition audit trail including boundary results,
 `scripts/`, `results/`, `class-patch/` CLASS v3.4.5 patch + inis.
